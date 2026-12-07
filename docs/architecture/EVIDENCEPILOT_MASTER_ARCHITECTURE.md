@@ -283,7 +283,6 @@ Runtime data remains local and is not committed to the source repository.
 
 ## 9. v1.0 Release Scope
 
-### Included
 
 - Streamlit application.
 - PDF ingestion and extraction.
@@ -300,22 +299,5 @@ Runtime data remains local and is not committed to the source repository.
 - Citation-ID validation.
 - Local persistence and processing records.
 
-### Excluded
 
-- Semantic faithfulness evaluation.
-- NVIDIA Nemotron as an LLM judge.
-- Research benchmark workflows.
-- Experimental OCR pipelines.
-- PaddleOCR as a standard production component.
-- Automatic proof of claim-to-source entailment.
 
-## 10. Release Integrity Principles
-
-1. Original uploaded PDFs remain preserved.
-2. Derived artifacts retain document and page provenance.
-3. Review decisions are maintained.
-4. Only approved chunks are indexed.
-5. Baseline and uploaded-library retrieval remain separate.
-6. Processing failures are recorded.
-7. Secrets and local runtime data are excluded from Git.
-8. Experimental functionality is not represented as a released v1.0 feature.
