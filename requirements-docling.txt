@@ -1,0 +1,6 @@
+# Dedicated Docling worker environment.
+# Do not install these into the main EvidencePilot environment.
+docling-slim[standard]==2.156.0
+docling-core==2.109.0
+docling-parse==7.28.0
+docling-ibm-models==4.0.5

@@ -1,0 +1,47 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python environments
+.venv/
+.venv-*/
+venv/
+
+# Python cache and test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local databases and vector storage
+*.db
+*.sqlite
+*.sqlite3
+data/qdrant_evidencepilot/
+data/workspaces/
+
+# Local logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Local results
+results/*
+!results/.gitkeep
+
+# Baseline corpus: exclude until redistribution rights are reviewed
+data/baseline/indexable_chunks_reviewed.jsonl
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Legacy integration helper test
+/tests/test_auto_ingestion_integration.py
