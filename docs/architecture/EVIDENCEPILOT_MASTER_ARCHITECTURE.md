@@ -1,321 +1,230 @@
 # EvidencePilot v1.0 — Master Architecture
 
-Status: Canonical v1.0 architecture
-
-## 1. System Overview
-
-EvidencePilot is a document-grounded research assistant with two main workflows:
-
-1. Document ingestion and indexing.
-2. Evidence retrieval and answer generation.
-
-The baseline research library and user-uploaded research library remain separate retrieval scopes.
-
-## 2. Overall Architecture
-
-                    EVIDENCEPILOT v1.0
-                            |
-                       STREAMLIT UI
-                            |
-                  APP PIPELINE MANAGER
-                     /            \
-                    /              \
-          DOCUMENT WORKFLOW     QA WORKFLOW
-                 |                   |
-            PDF UPLOAD          USER QUESTION
-                 |                   |
-        DOCUMENT REGISTRY      SCOPE SELECTION
-                 |              /          \
-        ORIGINAL PDF         BASELINE     UPLOADED
-                 |           LIBRARY      LIBRARY
-         PDF VALIDATION         \           /
-                 |                RETRIEVAL
-         PDF EXTRACTION               |
-                 |              DENSE + BM25
-         EXTRACTION OUTPUT             |
-                 |                RRF FUSION
-        EXTRACTION VERIFICATION        |
-                 |              CROSS-ENCODER
-        DOCUMENT PREPARATION           RERANKING
-                 |                     |
-          CHUNK GENERATION        CONTEXT ASSEMBLY
-                 |                     |
-          PREPARATION CHECKS      SOURCE REGISTER
-                 |                     |
-            CHUNK REVIEW         GEMINI GENERATION
-                 |                     |
-          APPROVED CHUNKS        PYDANTIC VALIDATION
-                 |                     |
-         EMBEDDING + BM25        CITATION-ID CHECK
-                 |                     |
-          INDEX VALIDATION       ANSWER + SOURCES
-                 |
-          SEARCHABLE LIBRARY
-
-## 3. User Interface and Orchestration
-
-### Streamlit UI — app.py
-
-- PDF upload.
-- Document library management.
-- Extraction and preparation status.
-- Chunk review.
-- Retrieval scope selection.
-- Question submission.
-- Answer and source presentation.
-- Pipeline status and error reporting.
+**Status:** Canonical architecture for the v1.0 release
+**Audience:** Developers, reviewers, project collaborators, and anyone new to EvidencePilot
 
-### Application Pipeline Manager
+## 1. How to read this document
 
-Module: app_pipeline_manager.py
+EvidencePilot has two main jobs:
 
-- Coordinates application services.
-- Selects the requested retrieval scope.
-- Initializes the appropriate pipeline.
-- Keeps baseline and uploaded-library workflows separate.
+1. **Prepare research papers:** turn uploaded PDFs into approved, searchable passages.
+2. **Answer research questions:** find useful passages from one selected collection and use them to prepare an answer with references.
 
-## 4. Document Ingestion and Indexing
+Read Sections 2–4 for the full flow, Section 5 for the main components, and Section 6 for the technical terms in plain language.
 
-### 4.1 PDF Upload and Registration
+## 2. System at a glance
 
-Module: document_registry.py
+The Streamlit application is the user-facing part. The application manager opens the workflow needed for the selected search collection.
 
-- Register uploaded documents.
-- Assign document identifiers.
-- Maintain document metadata and processing status.
-- Preserve document provenance.
+```mermaid
+flowchart TB
+    USER[User] --> UI[Streamlit application]
+    UI --> MANAGER[Application pipeline manager]
 
-### 4.2 Original PDF Storage and Validation
+    subgraph INGEST[Workflow A — Add and prepare PDFs]
+      UPLOAD[Upload PDF] --> REGISTER[Register file and record its identity]
+      REGISTER --> ORIGINAL[Keep original PDF unchanged]
+      ORIGINAL --> EXTRACT[Extract text: PyMuPDF or optional Docling]
+      EXTRACT --> VERIFY[Check extraction and record issues]
+      VERIFY --> PREPARE[Prepare and split text into passages]
+      PREPARE --> REVIEW[Automatic checks and chunk review]
+      REVIEW --> APPROVED[Approved passages]
+      APPROVED --> VECTOR[Dense embeddings in Qdrant]
+      APPROVED --> KEYWORD[BM25 keyword-search data]
+    end
 
-- Preserve the original uploaded PDF.
-- Calculate SHA-256.
-- Validate PDF input.
-- Keep original files separate from derived artifacts.
+    subgraph QA[Workflow B — Ask a question]
+      QUESTION[Ask a question] --> SCOPE{Choose one search collection}
+      SCOPE --> BASELINE[Baseline collection]
+      SCOPE --> UPLOADED[Uploaded research library]
+      BASELINE --> SEARCH[Dense search + BM25 search]
+      UPLOADED --> SEARCH
+      SEARCH --> FUSION[Combine rankings with RRF]
+      FUSION --> RERANK[Reorder passages with cross-encoder]
+      RERANK --> CONTEXT[Build evidence context and source list]
+      CONTEXT --> GEMINI[Generate answer with Google Gemini]
+      GEMINI --> CHECK[Check output structure and citation IDs]
+      CHECK --> ANSWER[Answer with source references]
+    end
 
-### 4.3 PDF Extraction
+    MANAGER --> INGEST
+    MANAGER --> QA
+    VECTOR --> UPLOADED
+    KEYWORD --> UPLOADED
+```
 
-Module: document_extraction.py
+**Important:** Baseline and uploaded-library search are separate choices. A question is sent to one collection at a time; the two collections are not automatically combined.
 
-Workers:
-- workers/process_research_pdf.py
-- workers/process_research_pdf_docling.py
+## 3. Workflow A — Turn PDFs into searchable content
 
-- PyMuPDF is the default extraction backend.
-- Docling is available through a separate Python environment.
-- Store extraction output and processing metadata.
-- Record extraction errors and status.
+### Step 1. Upload and register
 
-### 4.4 Extraction Verification
+The user uploads a PDF in the Streamlit interface. EvidencePilot validates the file, records its details, assigns a document ID, and calculates a SHA-256 hash. The original PDF is stored separately and is not rewritten by the extraction process.
 
-Module: pymupdf_docling_verifier.py
+**Main module:** `src/evidencepilot/document_registry.py`
 
-- Independently inspect extraction output.
-- Compare available extraction information.
-- Record verification findings.
-- Preserve issues for review.
+### Step 2. Extract the PDF text
 
-### 4.5 Document Preparation
+EvidencePilot reads the PDF and creates page-level text and extraction records.
 
-Module: document_preparation.py
+- **PyMuPDF** is the default parser and is part of the main environment.
+- **Docling** is optional and runs in its own Python environment.
 
-Worker: workers/prepare_indexable_chunks.py
+The selected parser and processing details are recorded with the extraction run.
 
-- Prepare extracted text.
-- Generate indexable chunks.
-- Preserve document and page provenance.
-- Record preparation metadata.
-- Quarantine problematic preparation outputs.
+**Main module:** `src/evidencepilot/document_extraction.py`
+**Workers:** `workers/process_research_pdf.py`, `workers/process_research_pdf_docling.py`
 
-### 4.6 Chunk Review
+### Step 3. Check the extraction
 
-Module: document_review.py
+The extraction verification step inspects the extracted material and records findings. Problems are reported for review; the original PDF is kept unchanged.
 
-- Support automatic and manual review.
-- Maintain review decisions and history.
-- Separate approved chunks from rejected or quarantined chunks.
-- Allow only approved chunks to proceed to indexing.
+**Main module:** `src/evidencepilot/pymupdf_docling_verifier.py`
 
-### 4.7 Indexing
+### Step 4. Prepare passages
 
-Modules:
-- document_indexing.py
-- library_pipeline.py
+The extracted text is divided into smaller passages called **chunks**. Chunk records retain information such as the document, source file, page range, section, and source hash. Preparation checks identify records that should not proceed automatically.
 
-- Generate dense embeddings.
-- Build BM25 lexical representations.
-- Store vectors in Qdrant.
-- Preserve chunk identifiers and metadata.
-- Validate indexing results.
+**Main module:** `src/evidencepilot/document_preparation.py`
+**Worker:** `workers/prepare_indexable_chunks.py`
 
-Embedding model: all-MiniLM-L6-v2
-Embedding dimension: 384
-Lexical retrieval: BM25Okapi
-Vector database: Qdrant
+### Step 5. Review chunks
 
-Uploaded-library collection:
-evidencepilot_user_library_v1
+The automatic review policy checks prepared chunks. The review workflow also supports human decisions when manual review is needed. Chunks that fail checks or are rejected are kept out of the searchable index.
 
-## 5. Retrieval and Answer Generation
+**Main module:** `src/evidencepilot/document_review.py`
 
-### 5.1 Query and Scope Selection
+### Step 6. Index approved chunks
 
-The user submits a question and selects one scope:
+Approved chunks are prepared for two kinds of search:
 
-- Baseline research library.
-- Uploaded research library.
+- **Dense search:** text is converted into numerical vectors (embeddings) and stored in Qdrant.
+- **Keyword search:** BM25 ranks passages using words in the question and document.
 
-The two retrieval scopes are separate.
+The embedding model is `sentence-transformers/all-MiniLM-L6-v2` and its vector size is 384. The uploaded-library Qdrant collection is named `evidencepilot_user_library_v1`.
 
-### 5.2 Hybrid Retrieval
+**Main modules:** `src/evidencepilot/document_indexing.py`, `src/evidencepilot/library_pipeline.py`
 
-Modules:
-- retrieval.py
-- library_retrieval.py
+## 4. Workflow B — Find evidence and answer a question
 
-Retrieval combines:
-- Dense vector similarity.
-- BM25 lexical search.
+### Step 1. Ask a question and choose a collection
 
-Candidate lists are combined using Reciprocal Rank Fusion (RRF).
+The user enters a research question and selects one search collection in the sidebar:
 
-### 5.3 Reranking
+- **Original baseline corpus:** the prepared baseline collection, when its corpus and index have been supplied and initialized.
+- **Uploaded research library:** PDFs uploaded and indexed by the current user.
 
-Module: reranking.py
+The selected collection determines which documents can be searched.
 
-- Apply a cross-encoder to retrieved candidates.
-- Reorder candidates by query relevance.
+### Step 2. Retrieve candidate passages
 
-Model:
-cross-encoder/ms-marco-MiniLM-L6-v2
+EvidencePilot runs dense search and BM25 keyword search against the selected collection. Each method returns candidate passages in its own ranking.
 
-### 5.4 Context Assembly
+**Main modules:** `src/evidencepilot/retrieval.py`, `src/evidencepilot/library_retrieval.py`
 
-Module: context.py
+### Step 3. Combine and rerank the results
 
-- Select relevant evidence passages.
-- Apply context and token-budget constraints.
-- Handle duplicate content.
-- Preserve document and page provenance.
-- Build a source register.
+Reciprocal Rank Fusion (RRF) combines the dense-search and BM25 rankings. A cross-encoder then reads the question together with each candidate passage and reorders the candidates by relevance.
 
-Source identifiers:
-[S1], [S2], [S3], etc.
+**Main module:** `src/evidencepilot/reranking.py`
+**Reranker:** `cross-encoder/ms-marco-MiniLM-L6-v2`
 
-### 5.5 Answer Generation
+### Step 4. Build the evidence context
 
-Module: generation.py
+EvidencePilot selects the final passages, applies the context-size limit, preserves document and page information, and assigns source IDs such as `[S1]` and `[S2]`. This becomes the evidence package sent to answer generation.
 
-- Send the question and assembled evidence to Gemini.
-- Generate a structured answer.
-- Parse output using Pydantic.
-- Validate the expected output structure.
-- Check cited source identifiers against the source register.
+**Main module:** `src/evidencepilot/context.py`
 
-### 5.6 Citation Validation Boundary
+### Step 5. Generate and check the answer
 
-The current implementation validates citation-ID membership.
+The question and selected evidence are sent to Google Gemini. The returned answer is parsed into the expected Pydantic structure. EvidencePilot then checks that each cited source ID exists in the source list supplied to Gemini.
 
-It checks whether cited identifiers exist in the supplied source register.
+**Main module:** `src/evidencepilot/generation.py`
 
-It does not prove that every cited passage semantically supports its associated claim.
+The application displays the answer and its references, including source document and page information.
 
-Semantic faithfulness evaluation and NVIDIA Nemotron judging are outside v1.0 scope.
+### What citation validation does — and does not do
 
-## 6. Storage and Persistence
+The current check confirms that a citation ID such as `[S1]` refers to a source that was supplied to the model. It does **not** independently prove that the source passage supports the claim made in the answer. A separate semantic faithfulness evaluation is not included in v1.0.
 
-Local data structure:
+## 5. Main components and responsibilities
 
-data/
-    baseline/
-    qdrant_evidencepilot/
-    workspaces/
+| Component | What it does |
+|---|---|
+| `app.py` | Displays the application and handles user interaction. |
+| `app_pipeline_manager.py` | Opens the pipeline for the selected search collection. |
+| `document_registry.py` | Registers PDFs and tracks their identity and status. |
+| `document_extraction.py` | Runs the selected PDF text extractor. |
+| `pymupdf_docling_verifier.py` | Checks extraction output and records findings. |
+| `document_preparation.py` | Turns extracted text into indexable chunks. |
+| `document_review.py` | Records automatic and human chunk-review decisions. |
+| `document_indexing.py` | Creates and validates indexes for approved uploaded chunks. |
+| `auto_ingestion.py` | Coordinates the upload-to-search workflow. |
+| `library_pipeline.py` | Runs retrieval, context creation, and generation for uploaded documents. |
+| `library_retrieval.py` | Searches the uploaded research library. |
+| `pipeline.py` | Runs the baseline retrieval and answer workflow. |
+| `retrieval.py` | Searches the baseline corpus using dense and BM25 retrieval. |
+| `reranking.py` | Reorders retrieved passages by relevance. |
+| `context.py` | Builds the evidence package and source list. |
+| `generation.py` | Calls Gemini and validates the structured answer and citation IDs. |
 
-Baseline collection:
-evidencepilot_research_v1
+## 6. Storage — where information is kept
 
-Uploaded-library collection:
-evidencepilot_user_library_v1
+| Location | What it contains |
+|---|---|
+| `data/baseline/` | The optional baseline corpus file. It is not distributed in this GitHub repository. |
+| `data/qdrant_evidencepilot/` | Local Qdrant storage, including separate baseline and uploaded-library collections. |
+| `data/workspaces/` | Uploaded PDFs, document records, extraction output, preparation output, review history, and uploaded-library files. |
+| `results/` | Local run records, answer outputs, and reports. |
+| `.env` | The user's private Gemini key and local parser settings. |
 
-Storage responsibilities:
+These are local runtime files. The `.gitignore` file excludes the API key, local Qdrant database, workspaces, generated results, and baseline corpus from Git.
 
-- Baseline corpus.
-- Uploaded original PDFs.
-- SQLite document registry.
-- Extraction artifacts.
-- Preparation artifacts.
-- Chunk review decisions.
-- Qdrant vector collections.
-- Index manifests.
-- Pipeline run records and reports.
+### Baseline collection availability
 
-Runtime data remains local and is not committed to the source repository.
+The source code for the baseline retrieval workflow is in the repository, but its corpus file is not. The file `data/baseline/indexable_chunks_reviewed.jsonl` must be supplied separately by someone authorized to share it. After placing the file at that path, run `python scripts/initialize_baseline_index.py` to create the `evidencepilot_research_v1` Qdrant collection. Without that corpus, use **Uploaded research library**.
 
-## 7. Cross-Cutting Controls
+## 7. Technology in plain language
 
-- Document identity and provenance.
-- SHA-256 tracking.
-- Page-level metadata.
-- Processing status and error handling.
-- Chunk review and indexing validation.
-- Run-level records and audit information.
-- Separation of original documents and derived artifacts.
-- Separation of baseline and uploaded-library retrieval.
+| Technology | Role in EvidencePilot |
+|---|---|
+| Python | Runs the application and processing code. |
+| Streamlit | Provides the web-based user interface. |
+| PyMuPDF | Extracts text and page information from PDFs. |
+| Docling | Optional alternative PDF extraction tool. |
+| SQLite | Stores local document and workflow records. |
+| Qdrant | Stores vectors used for dense similarity search. |
+| Sentence Transformers | Converts passages and questions into vectors. |
+| BM25 | Finds passages using matching words and terms. |
+| RRF | Combines the two search rankings into one list. |
+| Cross-Encoder | Rechecks candidate passages against the question and reranks them. |
+| Pydantic | Checks that the generated answer follows the required data structure. |
+| Google Gemini | Generates the final answer using the selected evidence. |
 
-## 8. Source-Code Responsibility Map
-
-| Component | Responsibility |
-| app.py | Streamlit interface |
-| app_pipeline_manager.py | Application orchestration |
-| document_registry.py | Document registration |
-| document_extraction.py | PDF extraction |
-| pymupdf_docling_verifier.py | Extraction verification |
-| document_preparation.py | Document preparation |
-| document_review.py | Chunk review |
-| document_indexing.py | Dense and lexical indexing |
-| auto_ingestion.py | Automated ingestion |
-| library_pipeline.py | Uploaded-library pipeline |
-| library_retrieval.py | Uploaded-library retrieval |
-| pipeline.py | Baseline retrieval and QA pipeline |
-| retrieval.py | Dense and lexical retrieval |
-| reranking.py | Candidate reranking |
-| context.py | Evidence context assembly |
-| generation.py | Gemini generation and validation |
-
-## 9. v1.0 Release Scope
+## 8. Important v1.0 boundaries
 
 ### Included
 
-- Streamlit application.
-- PDF ingestion and extraction.
-- Extraction verification.
-- Document preparation.
-- Chunk review.
-- Dense and BM25 indexing.
-- Separate baseline and uploaded-library scopes.
-- Hybrid retrieval and RRF.
-- Cross-encoder reranking.
-- Context assembly and source registration.
-- Gemini answer generation.
-- Structured-output validation.
-- Citation-ID validation.
-- Local persistence and processing records.
+- Streamlit application and local PDF library.
+- PyMuPDF extraction; optional Docling extraction.
+- Extraction verification and page-aware chunk preparation.
+- Automatic and human review of chunks.
+- Dense and BM25 indexing and retrieval.
+- Separate baseline and uploaded-library search scopes.
+- RRF result fusion and cross-encoder reranking.
+- Evidence context creation and source registration.
+- Gemini answer generation, structured-output validation, and citation-ID membership checks.
 
-### Excluded
+### Not included
 
-- Semantic faithfulness evaluation.
+- Automatic semantic proof that each claim is supported by its cited passage.
 - NVIDIA Nemotron as an LLM judge.
-- Research benchmark workflows.
-- Experimental OCR pipelines.
-- PaddleOCR as a standard production component.
-- Automatic proof of claim-to-source entailment.
+- A semantic faithfulness evaluation stage.
+- PaddleOCR as a standard production extraction path.
+- The baseline corpus data file itself.
 
-## 10. Release Integrity Principles
+## 9. End-to-end summary
 
-1. Original uploaded PDFs remain preserved.
-2. Derived artifacts retain document and page provenance.
-3. Review decisions are maintained.
-4. Only approved chunks are indexed.
-5. Baseline and uploaded-library retrieval remain separate.
-6. Processing failures are recorded.
-7. Secrets and local runtime data are excluded from Git.
-8. Experimental functionality is not represented as a released v1.0 feature.
+**Upload path:** PDF → registration and integrity check → text extraction → extraction verification → chunk preparation → review → approved chunks → Qdrant and BM25 indexes.
+
+**Question path:** Question + selected collection → dense and keyword retrieval → RRF → cross-encoder reranking → evidence context and source IDs → Gemini → output and citation-ID checks → answer with references.
